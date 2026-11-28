@@ -131,6 +131,41 @@ The local token defaults to issuer `https://local.elsa-control.test`, audience `
 TOKEN="$(scripts/create-local-elsa-control-jwt.sh user-456 'Grace Hopper' grace@example.test)"
 ```
 
+### Hosted image build pilot
+
+The Runtime Builder review builds a Foundation server image with the selected approved packages and
+features layered onto the Essentials baseline. Review the generated `packages.txt` and `shells.json`
+before starting the build. Runtime settings such as connection strings are supplied at container startup.
+The hosted pilot is enabled by listing workspace IDs in `ImageBuildPilot:Workspaces`.
+In production, the authenticated Control API forwards only authorized workspace build requests
+to a dedicated private Docker worker. Follow the [image worker deployment guide](docs/deployment/image-build-worker.md).
+The worker serializes builds, preserves queued jobs across restarts and reports
+interrupted builds as failed. Workspace members can see status. Users with workspace mutation
+permission can start or cancel a build.
+
+Configure the following `ImageBuildPilot` settings:
+
+| Setting | Value |
+| --- | --- |
+| `Workspaces` | Workspace UUIDs invited to the pilot |
+| `StateDirectory` | Absolute path to the worker's persistent job directory |
+| `EssentialsRecipeDirectory` | Absolute path to the trusted baseline directory with `packages.lock.json` and `shells.json` |
+| `ProfileCatalogPath` | Absolute path to a JSON array of approved packages with `id`, `version`, and `features` (CShells feature keys) |
+| `PackageFeedDirectory` | Absolute path to an offline feed snapshot with `NuGet.config` and all required archives, named lowercase `id.version.nupkg` |
+| `FoundationImage`, `BuilderImage` | Approved Docker references pinned by digest |
+| `StudioImage` | Optional compatible Studio image pinned by digest for the Compose output |
+| `RegistryPrefix` | Registry host and repository prefix for workspace images |
+
+For local verification, set `ImageBuildPilot__RunLocalWorker=true` to enable the in-process worker.
+`AllowLocalBaseImages` permits local image tags paired with a loopback registry. The worker restores
+exact package pins from the offline feed and supplies disposable startup
+settings to check readiness before publishing. Keep the baseline and offline feed snapshot read-only.
+The result exposes the published digest and a Compose file for local evaluation. Registry pull access
+is provisioned separately. Deployments supply credentials at runtime.
+
+To enable the public review handoff, configure Elsa Hub's `VITE_ELSA_CONTROL_IMAGE_BUILD_URL`
+with the HTTPS origin of the Control host.
+
 For a browser sign-in flow, start the local Keycloak realm, API, and console dev server in separate terminals:
 
 ```bash

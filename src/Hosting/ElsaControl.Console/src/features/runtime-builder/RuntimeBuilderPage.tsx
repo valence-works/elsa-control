@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Badge, Button, EmptyState, Input, SecondaryButton, Select, buttonClassName } from "@/components/ui";
+import { RuntimeImageBuilds } from "@/features/runtime-builder/RuntimeImageBuilds";
 import { RequestStateView } from "@/components/states/RequestStateViews";
 import {
   createRuntimeConfiguration,
@@ -306,6 +307,16 @@ function RuntimeBuilderWorkspace({ mode, configurationId = "" }: { mode: "new" |
     selectedPackages,
     target
   ]);
+  const imageBuildProfile = currentIntent?.packages.map(item => {
+    const version = selectedPackageItems.find(({ selection }) =>
+      selection.sourceId === item.sourceId && selection.packageId === item.packageId
+    )?.packageItem.versions.find(candidate => candidate.version === item.version);
+    const features = (item.selectedFeatures ?? []).map(id => {
+      const feature = version?.features.find(candidate => candidate.featureId.toLowerCase() === id.toLowerCase());
+      return feature ? shellFeatureNameExtension(feature) ?? id : id;
+    });
+    return { id: item.packageId, version: item.version, features };
+  });
 
   const plan = useMutation({
     mutationFn: () => planRuntime(effectiveWorkspaceId, currentIntent!),
@@ -857,6 +868,11 @@ function RuntimeBuilderWorkspace({ mode, configurationId = "" }: { mode: "new" |
                   isSaving={saveConfiguration.isPending}
                   canProvision={canProvision}
                   {...actionHandlers}
+                />
+                <RuntimeImageBuilds
+                  key={effectiveWorkspaceId + JSON.stringify(imageBuildProfile)}
+                  workspaceId={effectiveWorkspaceId}
+                  initial={imageBuildProfile}
                 />
               </WizardPane>
             ) : null}
