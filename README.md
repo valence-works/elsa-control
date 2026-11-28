@@ -156,8 +156,9 @@ Configure the following `ImageBuildPilot` settings:
 | `StudioImage` | Optional compatible Studio image pinned by digest for the Compose output |
 | `RegistryPrefix` | Registry host and repository prefix for workspace images |
 
-For local verification, `AllowLocalBaseImages` permits local image tags paired with a loopback
-registry. The worker restores exact package pins from the offline feed and supplies disposable startup
+For local verification, set `ImageBuildPilot__RunLocalWorker=true` to enable the in-process worker.
+`AllowLocalBaseImages` permits local image tags paired with a loopback registry. The worker restores
+exact package pins from the offline feed and supplies disposable startup
 settings to check readiness before publishing. Keep the baseline and offline feed snapshot read-only.
 The result exposes the published digest and a Compose file for local evaluation. Registry pull access
 is provisioned separately. Deployments supply credentials at runtime.

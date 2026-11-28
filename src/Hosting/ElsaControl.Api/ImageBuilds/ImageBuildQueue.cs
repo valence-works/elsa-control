@@ -9,7 +9,8 @@ internal enum ImageBuildState { Queued, Building, Verifying, Cancelling, Publish
 internal sealed record ImageBuildResult(string Image, string Compose, string? Platform = null);
 
 internal sealed record ImageBuildJob(Guid Id, Guid WorkspaceId, Guid RequestId, string Revision,
-    ImageBuildState State, DateTimeOffset CreatedAt, ImageBuildResult? Result = null, string? Failure = null, BuildProfile? Profile = null);
+    ImageBuildState State, DateTimeOffset CreatedAt, ImageBuildResult? Result = null, string? Failure = null, BuildProfile? Profile = null,
+    bool CleanupPending = false);
 
 internal sealed record ClaimedImageBuild(ImageBuildJob Job, CancellationTokenSource Cancellation) : IDisposable
 {
@@ -97,9 +98,21 @@ internal sealed class ImageBuildQueue : IDisposable
             if (_active is not null || job is null)
                 return null;
 
-            _active = new ClaimedImageBuild(Save(job with { State = ImageBuildState.Building }), new CancellationTokenSource());
+            _active = new ClaimedImageBuild(Save(job with { State = ImageBuildState.Building, CleanupPending = true }), new CancellationTokenSource());
             return _active;
         }
+    }
+
+    public ImageBuildJob[] ResourcesToReconcile()
+    {
+        lock (_gate)
+            return _jobs.Values.Where(job => job.CleanupPending).ToArray();
+    }
+
+    public void MarkResourcesReconciled(Guid id)
+    {
+        lock (_gate)
+            Save(_jobs[id] with { CleanupPending = false });
     }
 
     public ImageBuildJob? Cancel(Guid workspaceId, Guid id)

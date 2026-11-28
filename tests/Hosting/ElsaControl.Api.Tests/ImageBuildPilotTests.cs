@@ -82,8 +82,14 @@ public sealed class ImageBuildPilotTests
                 Assert.Equal(ImageBuildState.Building, queue.Get(workspace, jobId)?.State);
             }
 
+            using (var interrupted = new ImageBuildQueue(recipes))
+            {
+                Assert.Equal(ImageBuildState.Failed, interrupted.Get(workspace, jobId)?.State);
+                Assert.Equal(jobId, Assert.Single(interrupted.ResourcesToReconcile()).Id);
+                interrupted.MarkResourcesReconciled(jobId);
+            }
             using var recovered = new ImageBuildQueue(recipes);
-            Assert.Equal(ImageBuildState.Failed, recovered.Get(workspace, jobId)?.State);
+            Assert.Empty(recovered.ResourcesToReconcile());
             Assert.Equal(jobId, recovered.Enqueue(workspace, request, recipe).Job?.Id);
 
             var next = recovered.Enqueue(workspace, Guid.NewGuid(), recipe).Job!;

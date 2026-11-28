@@ -9,7 +9,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
 {
     private static readonly Regex PushedDigest = new(@"\bdigest:\s*(sha256:[0-9a-f]{64})\b", RegexOptions.CultureInvariant);
     private const string Features = "CShells__Shells__default__Features__";
-    private const string BuildResourceLabel = "com.valence-works.elsa-control.image-worker";
+    private const string VerificationLabel = "com.valence-works.elsa-control.image-verification";
     private static readonly IReadOnlyDictionary<string, string> RuntimeSecretNames = new Dictionary<string, string>
     {
         [Features + "FoundationIdentityAspNetCoreIdentityEntityFrameworkCore__SeedAdminPassword"] = "ELSA_ADMIN_PASSWORD",
@@ -38,7 +38,8 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         if (!recipes.Enabled || recipes.Settings.WorkerUrl.Length > 0)
             return;
 
-        await RecoverDockerResourcesAsync(stoppingToken);
+        foreach (var interrupted in queue.ResourcesToReconcile())
+            await ReconcileDockerResourcesAsync(interrupted, stoppingToken);
         while (!stoppingToken.IsCancellationRequested)
         {
             using var claim = queue.Claim();
@@ -67,6 +68,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
                     ? buildError.Message
                     : "The build worker could not complete the image. Ask the pilot operator to check the build ID.";
             }
+            await ReconcileDockerResourcesAsync(claim.Job, CancellationToken.None);
             queue.Finish(claim.Job.Id, result, failure);
         }
     }
@@ -80,7 +82,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         var options = recipes.Settings;
         var repository = $"{options.RegistryPrefix}/{job.WorkspaceId:N}/profiles";
         var tag = $"{repository}:{job.Id:N}";
-        var container = $"elsa-image-pilot-{job.Id:N}";
+        var container = VerificationContainerName(job.Id);
         var directory = Directory.CreateTempSubdirectory("elsa-image-pilot-");
         try
         {
@@ -89,7 +91,6 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
 
             await DockerAsync("Docker could not build the approved recipe.", cancellationToken,
                 "buildx", "build", "--load", "--network", "none", "--tag", tag,
-                "--label", $"{BuildResourceLabel}={options.RegistryPrefix}",
                 "--build-context", $"localfeed={options.PackageFeedDirectory}",
                 "--build-arg", $"FOUNDATION_IMAGE={options.FoundationImage}",
                 "--build-arg", $"PROFILE_BUILDER_IMAGE={options.BuilderImage}", directory.FullName);
@@ -102,7 +103,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
             queue.Advance(job.Id, ImageBuildState.Verifying);
             var startup = SmokeSettings();
             var args = new List<string> { "run", "--detach", "--rm", "--pull", "never", "--name", container,
-                "--network", "none", "--label", $"{BuildResourceLabel}={options.RegistryPrefix}" };
+                "--network", "none", "--label", $"{VerificationLabel}={job.Id:N}" };
             foreach (var key in startup.Keys)
             {
                 args.Add("--env");
@@ -123,30 +124,38 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         }
         finally
         {
-            await RemoveAsync("rm", "--force", container);
-            await RemoveAsync("image", "rm", tag);
             try { directory.Delete(recursive: true); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { logger.LogWarning("Image build {BuildId} could not remove its scratch directory.", job.Id); }
         }
     }
 
-    private async Task RecoverDockerResourcesAsync(CancellationToken stoppingToken)
+    private async Task ReconcileDockerResourcesAsync(ImageBuildJob job, CancellationToken stoppingToken)
     {
         using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        cleanup.CancelAfter(TimeSpan.FromMinutes(1));
+        cleanup.CancelAfter(TimeSpan.FromSeconds(15));
         const string failure = "Docker could not reconcile resources from an interrupted image build.";
-        var filter = $"label={BuildResourceLabel}={recipes.Settings.RegistryPrefix}";
-        var containers = await DockerAsync(failure, cleanup.Token, "container", "ls", "--all", "--quiet", "--filter", filter);
-        foreach (var id in containers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            if (id is { Length: 12 or 64 } && id.All(char.IsAsciiHexDigitLower))
-                await RemoveAsync("rm", "--force", id);
+        try
+        {
+            var container = VerificationContainerName(job.Id);
+            var containers = await DockerAsync(failure, cleanup.Token, "container", "ls", "--all", "--quiet",
+                "--filter", $"name=^/{container}$", "--filter", $"label={VerificationLabel}={job.Id:N}");
+            if (!string.IsNullOrWhiteSpace(containers))
+                await DockerAsync(failure, cleanup.Token, "rm", "--force", container);
 
-        var images = await DockerAsync(failure, cleanup.Token,
-            "image", "ls", "--filter", filter, "--format", "{{.Repository}}:{{.Tag}}");
-        foreach (var tag in images.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            if (tag.StartsWith(recipes.Settings.RegistryPrefix + "/", StringComparison.Ordinal))
-                await RemoveAsync("image", "rm", tag);
+            var tag = $"{recipes.Settings.RegistryPrefix}/{job.WorkspaceId:N}/profiles:{job.Id:N}";
+            var images = await DockerAsync(failure, cleanup.Token, "image", "ls", "--quiet", "--filter", $"reference={tag}");
+            if (!string.IsNullOrWhiteSpace(images))
+                await DockerAsync(failure, cleanup.Token, "image", "rm", tag);
+
+            queue.MarkResourcesReconciled(job.Id);
+        }
+        catch (Exception error) when (error is ImageBuildException or OperationCanceledException or System.ComponentModel.Win32Exception)
+        {
+            logger.LogWarning("Docker cleanup remains pending for image build {BuildId}.", job.Id);
+        }
     }
+
+    private static string VerificationContainerName(Guid jobId) => $"elsa-image-pilot-{jobId:N}";
 
     private static IReadOnlyDictionary<string, string> SmokeSettings()
     {
@@ -244,13 +253,6 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         if (process.ExitCode != 0)
             throw new ImageBuildException(failure);
         return output.Result + errors.Result;
-    }
-
-    private static async Task RemoveAsync(params string[] arguments)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        try { await DockerAsync("Docker resource cleanup failed.", timeout.Token, arguments); }
-        catch (Exception exception) when (exception is ImageBuildException or OperationCanceledException or System.ComponentModel.Win32Exception) { }
     }
 
     private sealed class ImageBuildException(string message) : Exception(message);

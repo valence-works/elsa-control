@@ -174,7 +174,7 @@ export function RuntimeImageBuilds({ workspaceId, initial = [], standalone = fal
   });
 
   function build() {
-    if (!canBuild || !review.data || active || start.isPending) return;
+    if (!canBuild || !review.data || hasUnavailableSelection || active || start.isPending) return;
     const value = request?.revision === review.data.revision
       ? request
       : { profile: review.data.profile, revision: review.data.revision, requestId: crypto.randomUUID() };
@@ -231,7 +231,7 @@ export function RuntimeImageBuilds({ workspaceId, initial = [], standalone = fal
         <SecondaryButton type="button" onClick={() => review.mutate({ packages: selected })} disabled={hasUnavailableSelection || review.isPending}>
           {review.isPending ? "Reviewing…" : "Review profile"}
         </SecondaryButton>
-        {canBuild && <Button type="button" onClick={build} disabled={!review.data || active || start.isPending}>
+        {canBuild && <Button type="button" onClick={build} disabled={!review.data || hasUnavailableSelection || active || start.isPending}>
           <Container className="h-4 w-4" /> {start.isPending ? "Starting build…" : "Build image"}
         </Button>}
       </div>
