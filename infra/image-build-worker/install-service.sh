@@ -40,6 +40,7 @@ ImageBuildPilot__RegistryPrefix=$registry/pilot
 Kestrel__Certificates__Default__Path=/worker-config/worker.pem
 Kestrel__Certificates__Default__KeyPath=/worker-config/worker.key
 DOCKER_CONFIG=/worker-docker-config
+BUILDX_CONFIG=/tmp/elsa-buildx
 EOF
 
 cat > /etc/systemd/system/elsa-image-worker-registry.service <<EOF
