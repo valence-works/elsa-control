@@ -91,7 +91,7 @@ public sealed class ImageBuildPilotTests
             Workspaces = [workspaceId],
             WorkerUrl = worker.Urls.Single(),
             WorkerCertificateSha256 = certificate.GetCertHashString(HashAlgorithmName.SHA256),
-            WorkerKey = workerKey
+            WorkerKey = workerKey + "\n"
         });
         await using var app = new ControlApiTestApplication(configuration);
         await SeedAsync(app, workspaceId);

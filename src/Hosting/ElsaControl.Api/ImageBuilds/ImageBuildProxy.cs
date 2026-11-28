@@ -30,13 +30,16 @@ internal sealed class ImageBuildWorkerClient(IOptions<ImageBuildPilotOptions> op
 
     public async Task<IResult> SendAsync(HttpRequest incoming, object? body)
     {
+        var workerKey = _settings.WorkerKey.Trim();
         if (!Uri.TryCreate(_settings.WorkerUrl, UriKind.Absolute, out var worker) || worker.Scheme != Uri.UriSchemeHttps ||
-            !string.IsNullOrEmpty(worker.UserInfo) || _settings.WorkerKey.Length < 43 || _settings.WorkerCertificateSha256.Length != 64)
+            !string.IsNullOrEmpty(worker.UserInfo) || workerKey.Length < 43 ||
+            !workerKey.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-') ||
+            _settings.WorkerCertificateSha256.Length != 64)
             return Results.Problem("The image build worker is unavailable.", statusCode: StatusCodes.Status503ServiceUnavailable);
 
         var target = new UriBuilder(worker) { Path = incoming.Path.Value, Query = "", Fragment = "" }.Uri;
         using var outgoing = new HttpRequestMessage(new HttpMethod(incoming.Method), target);
-        outgoing.Headers.Add(KeyHeader, _settings.WorkerKey);
+        outgoing.Headers.Add(KeyHeader, workerKey);
         if (body is not null)
             outgoing.Content = JsonContent.Create(body, body.GetType());
         try
