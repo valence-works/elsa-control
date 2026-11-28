@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Badge, Button, EmptyState, Input, SecondaryButton, Select, buttonClassName } from "@/components/ui";
+import { RuntimeImageBuilds } from "@/features/runtime-builder/RuntimeImageBuilds";
 import { RequestStateView } from "@/components/states/RequestStateViews";
 import {
   createRuntimeConfiguration,
@@ -858,6 +859,7 @@ function RuntimeBuilderWorkspace({ mode, configurationId = "" }: { mode: "new" |
                   canProvision={canProvision}
                   {...actionHandlers}
                 />
+                <RuntimeImageBuilds key={effectiveWorkspaceId} workspaceId={effectiveWorkspaceId} />
               </WizardPane>
             ) : null}
 

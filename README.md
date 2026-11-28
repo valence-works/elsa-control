@@ -131,6 +131,36 @@ The local token defaults to issuer `https://local.elsa-control.test`, audience `
 TOKEN="$(scripts/create-local-elsa-control-jwt.sh user-456 'Grace Hopper' grace@example.test)"
 ```
 
+### Hosted image build pilot
+
+The Runtime Builder review supports two approved server recipes, Essentials and Elsa 3 Import.
+The hosted pilot is enabled by listing workspace IDs in `ImageBuildPilot:Workspaces`. Run it on a
+single dedicated Control host with a local Docker builder, registry push authorization and a persistent
+`StateDirectory`. The worker serializes builds, preserves queued jobs across restarts and reports
+interrupted builds as failed. Workspace members can see status. Users with workspace mutation
+permission can start or cancel a build.
+
+Configure the following `ImageBuildPilot` settings:
+
+| Setting | Value |
+| --- | --- |
+| `Workspaces` | Workspace UUIDs invited to the pilot |
+| `StateDirectory` | Absolute path to the worker's persistent job directory |
+| `EssentialsRecipeDirectory`, `Elsa3ImportRecipeDirectory` | Absolute paths to operator-maintained read-only profile directories with `Dockerfile`, `packages.txt`, both lock files and `shells.json` |
+| `PackageFeedDirectory` | Absolute path to a local feed snapshot with `NuGet.config` and the locked archives |
+| `FoundationImage`, `BuilderImage` | Approved Docker references pinned by digest |
+| `EssentialsStudioImage`, `Elsa3ImportStudioImage` | Optional matching Studio images pinned by digest for the Compose output |
+| `RegistryPrefix` | Registry host and repository prefix for workspace images |
+
+For local verification, `AllowLocalBaseImages` permits local image tags paired with a loopback
+registry. The worker supplies disposable startup settings and verifies readiness and the import
+route before publishing. The result exposes the published digest and a Compose file for local
+evaluation. Registry pull access is provisioned separately. Deployments use runtime-supplied
+credentials, never build arguments.
+
+To enable the public review handoff, configure Elsa Hub's `VITE_ELSA_CONTROL_IMAGE_BUILD_URL`
+with the HTTPS origin of the Control host.
+
 For a browser sign-in flow, start the local Keycloak realm, API, and console dev server in separate terminals:
 
 ```bash

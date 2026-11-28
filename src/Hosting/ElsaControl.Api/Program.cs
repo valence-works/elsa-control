@@ -1,3 +1,4 @@
+using ElsaControl.Api.ImageBuilds;
 using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
@@ -767,6 +768,10 @@ builder.Services.AddSingleton<VersionRangeEvaluator>();
 builder.Services.AddSingleton<InfrastructureProviderCatalog>();
 builder.Services.AddOptions<RuntimeBuilderOptions>()
     .Bind(builder.Configuration.GetSection(RuntimeBuilderOptions.SectionName));
+builder.Services.Configure<ImageBuildPilotOptions>(builder.Configuration.GetSection(ImageBuildPilotOptions.Section));
+builder.Services.AddSingleton<ImageBuildRecipes>();
+builder.Services.AddSingleton<ImageBuildQueue>();
+builder.Services.AddHostedService<ImageBuildWorker>();
 builder.Services.AddSingleton<RuntimeImageCatalog>();
 builder.Services.AddSingleton<RuntimeImageValidator>();
 builder.Services.AddSingleton<BundleFindingPolicy>();
@@ -912,6 +917,7 @@ app.MapWorkspaceSourceEndpoints();
 app.MapWorkspacePackageEndpoints();
 app.MapWorkspaceReleaseCatalogEndpoints();
 app.MapWorkspaceBuilderEndpoints();
+app.MapImageBuildEndpoints();
 app.MapWorkspaceRuntimeConfigurationEndpoints();
 app.MapWorkspaceDeploymentEndpoints();
 app.MapExternalEngineConnectionEndpoints();

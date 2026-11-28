@@ -1,3 +1,4 @@
+import { RuntimeImageBuildsPage } from "@/features/runtime-builder/RuntimeImageBuilds";
 import { createBrowserRouter, Link, Navigate, Outlet, useParams, useSearchParams } from "react-router-dom";
 import { AppShell } from "@/app/AppShell";
 import { OverviewPage } from "@/app/OverviewPage";
@@ -175,6 +176,7 @@ export const router = createBrowserRouter([
           { path: "artifacts/:artifactId", element: <ArtifactDetailsPage /> },
           { path: "runtime-builder", element: <RuntimeBuilderPage /> },
           { path: "runtime-builder/new", element: <NewRuntimeBuilderPage /> },
+          { path: "runtime-builder/image-builds", element: <RuntimeImageBuildsPage /> },
           { path: "runtime-builder/:configurationId/edit", element: <EditRuntimeBuilderPage /> },
           { path: "console", element: <ConsoleLogsPage /> },
           { path: "targets", element: <PlaceholderPage title="Targets" /> },
