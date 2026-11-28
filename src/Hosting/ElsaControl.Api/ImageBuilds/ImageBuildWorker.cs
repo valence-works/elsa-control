@@ -8,6 +8,7 @@ namespace ElsaControl.Api.ImageBuilds;
 internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueue queue, ILogger<ImageBuildWorker> logger) : BackgroundService
 {
     private static readonly Regex PushedDigest = new(@"\bdigest:\s*(sha256:[0-9a-f]{64})\b", RegexOptions.CultureInvariant);
+    private static readonly Regex ContainerId = new(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
     private const string Features = "CShells__Shells__default__Features__";
     private const string VerificationLabel = "com.valence-works.elsa-control.image-verification";
     private static readonly IReadOnlyDictionary<string, string> RuntimeSecretNames = new Dictionary<string, string>
@@ -114,7 +115,8 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
             await CheckReadyAsync(container, cancellationToken);
 
             queue.Advance(job.Id, ImageBuildState.Publishing);
-            var output = await DockerAsync("The tested image could not be published to the pilot registry.", cancellationToken, "push", tag);
+            var output = await DockerAsync("The tested image could not be published to the pilot registry.",
+                cancellationToken, null, ["push", tag], includeStandardError: true);
             var digest = PushedDigest.Match(output);
             if (!digest.Success)
                 throw new ImageBuildException("The registry did not confirm the image digest.");
@@ -137,10 +139,14 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         try
         {
             var container = VerificationContainerName(job.Id);
-            var containers = await DockerAsync(failure, cleanup.Token, "container", "ls", "--all", "--quiet",
-                "--filter", $"name=^/{container}$", "--filter", $"label={VerificationLabel}={job.Id:N}");
-            if (!string.IsNullOrWhiteSpace(containers))
-                await DockerAsync(failure, cleanup.Token, "rm", "--force", container);
+            var containerId = (await DockerAsync(failure, cleanup.Token, "container", "ls", "--all", "--quiet",
+                "--no-trunc", "--filter", $"name=^/{container}$", "--filter", $"label={VerificationLabel}={job.Id:N}")).Trim();
+            if (containerId.Length != 0)
+            {
+                if (!ContainerId.IsMatch(containerId))
+                    throw new ImageBuildException(failure);
+                await DockerAsync(failure, cleanup.Token, "rm", "--force", containerId);
+            }
 
             var tag = $"{recipes.Settings.RegistryPrefix}/{job.WorkspaceId:N}/profiles:{job.Id:N}";
             var images = await DockerAsync(failure, cleanup.Token, "image", "ls", "--quiet", "--filter", $"reference={tag}");
@@ -230,7 +236,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         DockerAsync(failure, cancellationToken, null, arguments);
 
     private static async Task<string> DockerAsync(string failure, CancellationToken cancellationToken,
-        IReadOnlyDictionary<string, string>? environment, IReadOnlyList<string> arguments)
+        IReadOnlyDictionary<string, string>? environment, IReadOnlyList<string> arguments, bool includeStandardError = false)
     {
         var start = new ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = true };
         if (environment is not null)
@@ -252,7 +258,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         cancellationToken.ThrowIfCancellationRequested();
         if (process.ExitCode != 0)
             throw new ImageBuildException(failure);
-        return output.Result + errors.Result;
+        return includeStandardError ? output.Result + errors.Result : output.Result;
     }
 
     private sealed class ImageBuildException(string message) : Exception(message);

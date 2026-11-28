@@ -41,6 +41,10 @@ containers with networking disabled.
 For rollout or rollback, change the pinned worker or public API image through the
 usual release process. Preserve `/var/lib/elsa-image-worker` across worker
 restarts. Disable the Hub entry first if the public endpoint must be withdrawn.
+Wait for active builds and cleanup to finish before replacing the initial pilot
+worker or changing the registry prefix. For a build interrupted on the initial
+pilot worker, use its recorded workspace and job IDs to inspect any leftover
+verification container and local image tag before removing them individually.
 
 For worker key rotation, restart the worker and refresh the App Service Key Vault
 reference together. Verify an authorized request using the new credential.
