@@ -133,7 +133,9 @@ TOKEN="$(scripts/create-local-elsa-control-jwt.sh user-456 'Grace Hopper' grace@
 
 ### Hosted image build pilot
 
-The Runtime Builder review supports two approved server recipes, Essentials and Elsa 3 Import.
+The Runtime Builder review builds a Foundation server image with the selected approved packages and
+features layered onto the Essentials baseline. Review the generated `packages.txt` and `shells.json`
+before starting the build. Runtime settings such as connection strings are supplied at container startup.
 The hosted pilot is enabled by listing workspace IDs in `ImageBuildPilot:Workspaces`. Run it on a
 single dedicated Control host with a local Docker builder, registry push authorization and a persistent
 `StateDirectory`. The worker serializes builds, preserves queued jobs across restarts and reports
@@ -146,17 +148,18 @@ Configure the following `ImageBuildPilot` settings:
 | --- | --- |
 | `Workspaces` | Workspace UUIDs invited to the pilot |
 | `StateDirectory` | Absolute path to the worker's persistent job directory |
-| `EssentialsRecipeDirectory`, `Elsa3ImportRecipeDirectory` | Absolute paths to operator-maintained read-only profile directories with `Dockerfile`, `packages.txt`, both lock files and `shells.json` |
-| `PackageFeedDirectory` | Absolute path to a local feed snapshot with `NuGet.config` and the locked archives |
+| `EssentialsRecipeDirectory` | Absolute path to the trusted baseline directory with `packages.lock.json` and `shells.json` |
+| `ProfileCatalogPath` | Absolute path to a JSON array of approved packages with `id`, `version`, and `features` (CShells feature keys) |
+| `PackageFeedDirectory` | Absolute path to an offline feed snapshot with `NuGet.config` and all required archives, named lowercase `id.version.nupkg` |
 | `FoundationImage`, `BuilderImage` | Approved Docker references pinned by digest |
-| `EssentialsStudioImage`, `Elsa3ImportStudioImage` | Optional matching Studio images pinned by digest for the Compose output |
+| `StudioImage` | Optional compatible Studio image pinned by digest for the Compose output |
 | `RegistryPrefix` | Registry host and repository prefix for workspace images |
 
 For local verification, `AllowLocalBaseImages` permits local image tags paired with a loopback
-registry. The worker supplies disposable startup settings and verifies readiness and the import
-route before publishing. The result exposes the published digest and a Compose file for local
-evaluation. Registry pull access is provisioned separately. Deployments use runtime-supplied
-credentials, never build arguments.
+registry. The worker restores exact package pins from the offline feed and supplies disposable startup
+settings to check readiness before publishing. Keep the baseline and offline feed snapshot read-only.
+The result exposes the published digest and a Compose file for local evaluation. Registry pull access
+is provisioned separately. Deployments supply credentials at runtime.
 
 To enable the public review handoff, configure Elsa Hub's `VITE_ELSA_CONTROL_IMAGE_BUILD_URL`
 with the HTTPS origin of the Control host.

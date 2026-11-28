@@ -20,16 +20,16 @@ public sealed class ImageBuildPilotTests
             var otherWorkspace = Guid.NewGuid();
             var options = TestOptions(directory, workspace);
             var recipes = new ImageBuildRecipes(Options.Create(options));
-            var preset = recipes.Read("elsa-3-import")!.Preset;
+            var recipe = recipes.Create(new BuildProfile([new ProfilePackage("Elsa.Example", "1.0.0", ["ExampleFeature"])]));
             var request = Guid.NewGuid();
 
             Guid jobId;
             using (var queue = new ImageBuildQueue(recipes))
             {
-                var job = queue.Enqueue(workspace, request, preset).Job!;
+                var job = queue.Enqueue(workspace, request, recipe).Job!;
                 jobId = job.Id;
-                Assert.Equal(job, queue.Enqueue(workspace, request, preset).Job);
-                Assert.Null(queue.Enqueue(workspace, Guid.NewGuid(), preset).Job);
+                Assert.Equal(job, queue.Enqueue(workspace, request, recipe).Job);
+                Assert.Null(queue.Enqueue(workspace, Guid.NewGuid(), recipe).Job);
                 Assert.Null(queue.Cancel(otherWorkspace, jobId));
                 using var claim = queue.Claim();
                 Assert.Equal(jobId, claim!.Job.Id);
@@ -38,9 +38,9 @@ public sealed class ImageBuildPilotTests
 
             using var recovered = new ImageBuildQueue(recipes);
             Assert.Equal(ImageBuildState.Failed, recovered.Get(workspace, jobId)?.State);
-            Assert.Equal(jobId, recovered.Enqueue(workspace, request, preset).Job?.Id);
+            Assert.Equal(jobId, recovered.Enqueue(workspace, request, recipe).Job?.Id);
 
-            var next = recovered.Enqueue(workspace, Guid.NewGuid(), preset).Job!;
+            var next = recovered.Enqueue(workspace, Guid.NewGuid(), recipe).Job!;
             using var running = recovered.Claim();
             Assert.Equal(ImageBuildState.Cancelling, recovered.Cancel(workspace, next.Id)?.State);
             Assert.True(running!.Cancellation.IsCancellationRequested);
@@ -77,11 +77,18 @@ public sealed class ImageBuildPilotTests
             Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(route)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await stranger.GetAsync(route)).StatusCode);
             var list = await owner.GetControlJsonAsync<JsonElement>(route);
-            Assert.Equal(2, list.GetProperty("presets").GetArrayLength());
-            var preset = list.GetProperty("presets")[1].Deserialize<ImageBuildPreset>(ControlApiTestApplication.JsonOptions)!;
+            Assert.Single(list.GetProperty("catalog").EnumerateArray());
+            var profile = new BuildProfile([new ProfilePackage("Elsa.Example", "1.0.0", ["ExampleFeature"])]);
+            var invalidProfile = new BuildProfile([new ProfilePackage("Elsa.Example", "1.0.0", ["Unknown"])]);
+            Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostControlJsonAsync($"{route}/preview", invalidProfile)).StatusCode);
+            var preview = await owner.PostControlJsonAsync($"{route}/preview", profile);
+            Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+            var recipe = (await preview.Content.ReadControlJsonAsync<ImageBuildRecipe>())!;
+            Assert.Contains("Elsa.Example [1.0.0]", recipe.Packages);
+            Assert.Equal(JsonValueKind.Object, JsonDocument.Parse(recipe.Shells).RootElement.GetProperty("CShells").GetProperty("Shells").GetProperty("default").GetProperty("Features").GetProperty("ExampleFeature").ValueKind);
 
             var requestId = Guid.NewGuid();
-            var request = new ImageBuildEndpoints.StartImageBuild(requestId, preset.Id, preset.Revision);
+            var request = new ImageBuildEndpoints.StartImageBuild(requestId, profile, recipe.Revision);
             var stale = await owner.PostControlJsonAsync(route, request with { Revision = "stale" });
             Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
             var created = await owner.PostControlJsonAsync(route, request);
@@ -104,15 +111,24 @@ public sealed class ImageBuildPilotTests
 
     private static ImageBuildPilotOptions TestOptions(DirectoryInfo directory, Guid workspace)
     {
-        foreach (var name in new[] { "Dockerfile", "packages.txt", "packages.lock.json", "nuplane.lock.json", "shells.json", "NuGet.config" })
-            File.WriteAllText(Path.Combine(directory.FullName, name), "test");
+        File.WriteAllText(Path.Combine(directory.FullName, "packages.lock.json"), """
+            { "dependencies": { "net10.0": { "Elsa.Baseline": { "type": "Direct", "resolved": "1.0.0" } } } }
+            """);
+        File.WriteAllText(Path.Combine(directory.FullName, "shells.json"), """
+            { "CShells": { "Shells": { "default": { "Features": { "Baseline": {}, "ExampleFeature": false } } } } }
+            """);
+        File.WriteAllText(Path.Combine(directory.FullName, "catalog.json"), """
+            [ { "id": "Elsa.Example", "version": "1.0.0", "features": ["ExampleFeature"] } ]
+            """);
+        File.WriteAllText(Path.Combine(directory.FullName, "elsa.example.1.0.0.nupkg"), "test");
+        File.WriteAllText(Path.Combine(directory.FullName, "NuGet.config"), "test");
 
         return new ImageBuildPilotOptions
         {
             Workspaces = [workspace],
             StateDirectory = Path.Combine(directory.FullName, "jobs"),
             EssentialsRecipeDirectory = directory.FullName,
-            Elsa3ImportRecipeDirectory = directory.FullName,
+            ProfileCatalogPath = Path.Combine(directory.FullName, "catalog.json"),
             PackageFeedDirectory = directory.FullName,
             FoundationImage = "foundation:pilot",
             BuilderImage = "builder:pilot",
@@ -126,12 +142,11 @@ public sealed class ImageBuildPilotTests
         ["ImageBuildPilot:Workspaces:0"] = options.Workspaces.Single().ToString(),
         ["ImageBuildPilot:StateDirectory"] = options.StateDirectory,
         ["ImageBuildPilot:EssentialsRecipeDirectory"] = options.EssentialsRecipeDirectory,
-        ["ImageBuildPilot:Elsa3ImportRecipeDirectory"] = options.Elsa3ImportRecipeDirectory,
+        ["ImageBuildPilot:ProfileCatalogPath"] = options.ProfileCatalogPath,
         ["ImageBuildPilot:PackageFeedDirectory"] = options.PackageFeedDirectory,
         ["ImageBuildPilot:FoundationImage"] = options.FoundationImage,
         ["ImageBuildPilot:BuilderImage"] = options.BuilderImage,
-        ["ImageBuildPilot:EssentialsStudioImage"] = options.EssentialsStudioImage,
-        ["ImageBuildPilot:Elsa3ImportStudioImage"] = options.Elsa3ImportStudioImage,
+        ["ImageBuildPilot:StudioImage"] = options.StudioImage,
         ["ImageBuildPilot:RegistryPrefix"] = options.RegistryPrefix,
         ["ImageBuildPilot:AllowLocalBaseImages"] = options.AllowLocalBaseImages.ToString()
     };

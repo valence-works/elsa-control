@@ -13,7 +13,7 @@ internal static class ImageBuildEndpoints
 
         builds.MapGet("", (Guid workspaceId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
             recipes.Allows(workspaceId)
-                ? Results.Ok(new { presets = recipes.List(), jobs = queue.List(workspaceId) })
+                ? Results.Ok(new { catalog = recipes.Catalog(), jobs = queue.List(workspaceId) })
                 : Results.NotFound()).RequireWorkspaceAccess();
 
         builds.MapGet("/{buildId:guid}", (Guid workspaceId, Guid buildId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
@@ -21,22 +21,36 @@ internal static class ImageBuildEndpoints
                 ? Results.Ok(job)
                 : Results.NotFound()).RequireWorkspaceAccess();
 
+        builds.MapPost("/preview", (Guid workspaceId, BuildProfile request, ImageBuildRecipes recipes) =>
+        {
+            if (!recipes.Allows(workspaceId))
+                return Results.NotFound();
+            try { return Results.Ok(recipes.Create(request)); }
+            catch (ProfileBuildException error) { return Results.Problem(error.Message, statusCode: StatusCodes.Status400BadRequest); }
+        }).RequireWorkspaceAccess();
+
         builds.MapPost("", (Guid workspaceId, StartImageBuild request, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
         {
             if (!recipes.Allows(workspaceId))
                 return Results.NotFound();
+            if (request.RequestId == Guid.Empty)
+                return Results.Problem("A request ID is required.", statusCode: StatusCodes.Status400BadRequest);
 
-            var preset = recipes.Read(request.Preset)?.Preset;
-            if (request.RequestId == Guid.Empty || preset is null)
-                return Results.Problem("Select an available image preset.", statusCode: StatusCodes.Status400BadRequest);
+            try
+            {
+                var recipe = recipes.Create(request.Profile);
+                if (recipe.Revision != request.Revision)
+                    return Results.Problem("The profile changed. Review it before building.", statusCode: StatusCodes.Status409Conflict);
 
-            if (preset.Revision != request.Revision)
-                return Results.Problem("The recipe changed. Review the current preset before building.", statusCode: StatusCodes.Status409Conflict);
-
-            var (job, conflict) = queue.Enqueue(workspaceId, request.RequestId, preset);
-            return job is null
-                ? Results.Problem(conflict, statusCode: StatusCodes.Status409Conflict)
-                : Results.Accepted($"/api/workspaces/{workspaceId}/builder/image-builds/{job.Id}", job);
+                var (job, conflict) = queue.Enqueue(workspaceId, request.RequestId, recipe);
+                return job is null
+                    ? Results.Problem(conflict, statusCode: StatusCodes.Status409Conflict)
+                    : Results.Accepted($"/api/workspaces/{workspaceId}/builder/image-builds/{job.Id}", job);
+            }
+            catch (ProfileBuildException error)
+            {
+                return Results.Problem(error.Message, statusCode: StatusCodes.Status400BadRequest);
+            }
         }).RequireWorkspaceAccess(WorkspaceOperation.MutateWorkspaceResource);
 
         builds.MapPost("/{buildId:guid}/cancel", (Guid workspaceId, Guid buildId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
@@ -50,5 +64,5 @@ internal static class ImageBuildEndpoints
         }).RequireWorkspaceAccess(WorkspaceOperation.MutateWorkspaceResource);
     }
 
-    internal sealed record StartImageBuild(Guid RequestId, string Preset, string Revision);
+    internal sealed record StartImageBuild(Guid RequestId, BuildProfile Profile, string Revision);
 }

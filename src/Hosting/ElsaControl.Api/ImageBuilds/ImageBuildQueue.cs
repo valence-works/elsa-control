@@ -8,8 +8,8 @@ internal enum ImageBuildState { Queued, Building, Verifying, Cancelling, Publish
 
 internal sealed record ImageBuildResult(string Image, string Compose);
 
-internal sealed record ImageBuildJob(Guid Id, Guid WorkspaceId, Guid RequestId, string Preset, string Revision,
-    ImageBuildState State, DateTimeOffset CreatedAt, ImageBuildResult? Result = null, string? Failure = null);
+internal sealed record ImageBuildJob(Guid Id, Guid WorkspaceId, Guid RequestId, string Revision,
+    ImageBuildState State, DateTimeOffset CreatedAt, ImageBuildResult? Result = null, string? Failure = null, BuildProfile? Profile = null);
 
 internal sealed record ClaimedImageBuild(ImageBuildJob Job, CancellationTokenSource Cancellation) : IDisposable
 {
@@ -66,13 +66,13 @@ internal sealed class ImageBuildQueue : IDisposable
             return _jobs.TryGetValue(id, out var job) && job.WorkspaceId == workspaceId ? job : null;
     }
 
-    public (ImageBuildJob? Job, string? Conflict) Enqueue(Guid workspaceId, Guid requestId, ImageBuildPreset preset)
+    public (ImageBuildJob? Job, string? Conflict) Enqueue(Guid workspaceId, Guid requestId, ImageBuildRecipe recipe)
     {
         lock (_gate)
         {
             var previous = _jobs.Values.FirstOrDefault(job => job.WorkspaceId == workspaceId && job.RequestId == requestId);
             if (previous is not null)
-                return previous.Preset == preset.Id && previous.Revision == preset.Revision
+                return previous.Revision == recipe.Revision
                     ? (previous, null)
                     : (null, "That request already belongs to a different image build.");
 
@@ -83,7 +83,7 @@ internal sealed class ImageBuildQueue : IDisposable
             if (_jobs.Values.Count(job => job.WorkspaceId == workspaceId && job.CreatedAt > now.AddDays(-1)) >= 5)
                 return (null, "This workspace has reached its five-build daily pilot limit.");
 
-            return (Save(new ImageBuildJob(Guid.NewGuid(), workspaceId, requestId, preset.Id, preset.Revision, ImageBuildState.Queued, now)), null);
+            return (Save(new ImageBuildJob(Guid.NewGuid(), workspaceId, requestId, recipe.Revision, ImageBuildState.Queued, now, Profile: recipe.Profile)), null);
         }
     }
 

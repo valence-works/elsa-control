@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -70,19 +69,19 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
 
     private async Task<ImageBuildResult> BuildAsync(ImageBuildJob job, CancellationToken cancellationToken)
     {
-        var recipe = recipes.Read(job.Preset);
-        if (recipe is null || recipe.Preset.Revision != job.Revision)
+        var recipe = job.Profile is null ? null : recipes.Create(job.Profile);
+        if (recipe is null || recipe.Revision != job.Revision)
             throw new ImageBuildException("The approved recipe changed. Review it and start a new build.");
 
         var options = recipes.Settings;
-        var repository = $"{options.RegistryPrefix}/{job.WorkspaceId:N}/{job.Preset}";
+        var repository = $"{options.RegistryPrefix}/{job.WorkspaceId:N}/profiles";
         var tag = $"{repository}:{job.Id:N}";
         var container = $"elsa-image-pilot-{job.Id:N}";
         var directory = Directory.CreateTempSubdirectory("elsa-image-pilot-");
         try
         {
-            foreach (var (name, bytes) in recipe.Files)
-                await File.WriteAllBytesAsync(Path.Combine(directory.FullName, name), bytes, cancellationToken);
+            foreach (var (name, contents) in ImageBuildRecipes.Inputs(recipe))
+                await File.WriteAllTextAsync(Path.Combine(directory.FullName, name), contents, cancellationToken);
 
             await DockerAsync("Docker could not build the approved recipe.", cancellationToken,
                 "buildx", "build", "--load", "--network", "none", "--tag", tag,
@@ -102,7 +101,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
             await DockerAsync("Docker could not start the verification container.", cancellationToken, startup, args);
             var port = await DockerAsync("Docker did not give the verification container a loopback port.", cancellationToken,
                 "port", container, "8080/tcp");
-            await CheckReadyAsync(port.Trim(), job.Preset == "elsa-3-import", cancellationToken);
+            await CheckReadyAsync(port.Trim(), cancellationToken);
 
             queue.Advance(job.Id, ImageBuildState.Publishing);
             var output = await DockerAsync("The tested image could not be published to the pilot registry.", cancellationToken, "push", tag);
@@ -111,7 +110,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
                 throw new ImageBuildException("The registry did not confirm the image digest.");
 
             var image = $"{repository}@{digest.Groups[1].Value}";
-            return new ImageBuildResult(image, Compose(image, recipes.StudioImage(job.Preset)));
+            return new ImageBuildResult(image, Compose(image, options.StudioImage));
         }
         finally
         {
@@ -163,7 +162,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         return yaml.ToString();
     }
 
-    private static async Task CheckReadyAsync(string address, bool expectImport, CancellationToken cancellationToken)
+    private static async Task CheckReadyAsync(string address, CancellationToken cancellationToken)
     {
         if (!address.StartsWith("127.0.0.1:", StringComparison.Ordinal)
             || !int.TryParse(address.AsSpan("127.0.0.1:".Length), out var port) || port is < 1 or > 65535)
@@ -188,12 +187,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
                 await Task.Delay(TimeSpan.FromSeconds(1), readiness.Token);
             }
 
-            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/migration/elsa3/reusable-activities/collections"));
-            using var import = await Health.SendAsync(request, readiness.Token);
-            if (expectImport
-                ? import.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.BadRequest or HttpStatusCode.UnsupportedMediaType)
-                : import.StatusCode != HttpStatusCode.NotFound)
-                throw new ImageBuildException("The running image did not expose the expected Elsa 3 Import capability.");
+
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
