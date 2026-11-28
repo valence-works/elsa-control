@@ -14,6 +14,7 @@ internal sealed class ImageBuildPilotOptions
     public string StudioImage { get; init; } = "";
     public string RegistryPrefix { get; init; } = "";
     public bool AllowLocalBaseImages { get; init; }
+    public bool RunLocalWorker { get; init; }
     public string WorkerUrl { get; init; } = "";
     public string WorkerCertificateSha256 { get; init; } = "";
     public string WorkerKey { get; init; } = "";

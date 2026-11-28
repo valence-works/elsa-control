@@ -25,10 +25,10 @@ internal sealed class ImageBuildQueue : IDisposable
     private readonly Dictionary<Guid, ImageBuildJob> _jobs = [];
     private ClaimedImageBuild? _active;
 
-    public ImageBuildQueue(ImageBuildRecipes recipes)
+    public ImageBuildQueue(ImageBuildRecipes recipes, bool runLocally = true)
     {
         _directory = recipes.Settings.StateDirectory;
-        if (!recipes.Enabled || recipes.Settings.WorkerUrl.Length > 0)
+        if (!runLocally || !recipes.Enabled || recipes.Settings.WorkerUrl.Length > 0)
             return;
 
         recipes.Validate();
@@ -41,7 +41,9 @@ internal sealed class ImageBuildQueue : IDisposable
                 var job = JsonSerializer.Deserialize<ImageBuildJob>(File.ReadAllBytes(file), Json)
                     ?? throw new InvalidOperationException("An image build record is unreadable.");
                 _jobs.Add(job.Id, job);
-                if (!IsTerminal(job.State) && job.State != ImageBuildState.Queued)
+                if (job.State == ImageBuildState.Queued && !recipes.Allows(job.WorkspaceId))
+                    Save(job with { State = ImageBuildState.Failed, Failure = "The workspace no longer has access to image builds." });
+                else if (!IsTerminal(job.State) && job.State != ImageBuildState.Queued)
                     Save(job.State == ImageBuildState.Cancelling
                         ? job with { State = ImageBuildState.Cancelled }
                         : job with { State = ImageBuildState.Failed, Failure = "The build worker restarted. Start a new build to retry." });

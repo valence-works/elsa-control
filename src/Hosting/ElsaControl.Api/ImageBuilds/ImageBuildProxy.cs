@@ -8,7 +8,7 @@ internal sealed class ImageBuildProxy(ImageBuildRecipes recipes, ImageBuildWorke
 {
     public ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
-        if (recipes.Settings.WorkerUrl.Length == 0)
+        if (recipes.Settings.WorkerUrl.Length == 0 && recipes.Settings.RunLocalWorker)
             return next(context);
 
         var request = context.HttpContext.Request;

@@ -102,6 +102,8 @@ export function RuntimeImageBuilds({ workspaceId, initial = [], standalone = fal
   initial?: ProfilePackage[];
   standalone?: boolean;
 }) {
+  const workspace = useWorkspaceContext().workspaces.find(item => item.id === workspaceId);
+  const canBuild = workspace?.role === "Owner" || workspace?.role === "SourceAdmin";
   const [selected, setSelected] = useState(initial);
   const [packageIndex, setPackageIndex] = useState("");
   const [request, setRequest] = useState<BuildRequest | null>(null);
@@ -162,9 +164,17 @@ export function RuntimeImageBuilds({ workspaceId, initial = [], standalone = fal
   const active = builds.data.jobs.some(job => !terminalStates.has(job.state));
   const catalog = builds.data.catalog;
   const selectedPackage = packageIndex === "" ? undefined : catalog[Number(packageIndex)];
+  const matches = selected.map(selection => catalog.find(item =>
+    item.id.toLowerCase() === selection.id.toLowerCase() &&
+    item.version.toLowerCase() === selection.version.toLowerCase()));
+  const hasUnavailableSelection = selected.some((selection, index) => {
+    const approved = matches[index];
+    return !approved || selection.features.some(name =>
+      !approved.features.some(feature => feature.toLowerCase() === name.toLowerCase()));
+  });
 
   function build() {
-    if (!review.data || active || start.isPending) return;
+    if (!canBuild || !review.data || active || start.isPending) return;
     const value = request?.revision === review.data.revision
       ? request
       : { profile: review.data.profile, revision: review.data.revision, requestId: crypto.randomUUID() };
@@ -180,6 +190,10 @@ export function RuntimeImageBuilds({ workspaceId, initial = [], standalone = fal
           Choose packages and features to add to the Essentials baseline. Supply environment settings when you run the image.
         </p>
       </div>
+      {hasUnavailableSelection && <div className="flex flex-wrap items-center gap-2 text-sm">
+        <p>Some selections are unavailable in the pilot. Remove them or start with Essentials and choose approved packages.</p>
+        <SecondaryButton type="button" onClick={() => change([])}>Start with Essentials</SecondaryButton>
+      </div>}
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid min-w-0 max-w-full gap-1 text-sm">
           <span className="font-medium">Approved package</span>
@@ -196,7 +210,7 @@ export function RuntimeImageBuilds({ workspaceId, initial = [], standalone = fal
         </SecondaryButton>
       </div>
       {selected.map((item, index) => {
-        const match = catalog.find(entry => entry.id.toLowerCase() === item.id.toLowerCase() && entry.version.toLowerCase() === item.version.toLowerCase());
+        const match = matches[index];
         const features = Array.from(new Set([...(match?.features ?? []), ...item.features]));
         return <fieldset key={`${item.id}@${item.version}`} className="space-y-2 rounded-ui border border-border p-3">
           <legend className="max-w-full break-all px-1 text-sm font-medium">{item.id} {item.version}</legend>
@@ -214,12 +228,12 @@ export function RuntimeImageBuilds({ workspaceId, initial = [], standalone = fal
         </fieldset>;
       })}
       <div className="flex flex-wrap gap-2">
-        <SecondaryButton type="button" onClick={() => review.mutate({ packages: selected })} disabled={review.isPending}>
+        <SecondaryButton type="button" onClick={() => review.mutate({ packages: selected })} disabled={hasUnavailableSelection || review.isPending}>
           {review.isPending ? "Reviewing…" : "Review profile"}
         </SecondaryButton>
-        <Button type="button" onClick={build} disabled={!review.data || active || start.isPending}>
+        {canBuild && <Button type="button" onClick={build} disabled={!review.data || active || start.isPending}>
           <Container className="h-4 w-4" /> {start.isPending ? "Starting build…" : "Build image"}
-        </Button>
+        </Button>}
       </div>
       {review.data && <details className="text-sm">
         <summary className="cursor-pointer">Reviewed recipe · {review.data.revision.slice(0, 12)}</summary>
@@ -241,7 +255,7 @@ export function RuntimeImageBuilds({ workspaceId, initial = [], standalone = fal
                     : job.profile ? "Essentials baseline" : "Previous image build"}</p>
                   <p className="text-sm text-muted-foreground" role="status">{stateLabels[job.state]}</p>
                 </div>
-                {["Queued", "Building", "Verifying"].includes(job.state) && (
+                {canBuild && ["Queued", "Building", "Verifying"].includes(job.state) && (
                   <SecondaryButton type="button" onClick={() => cancel.mutate(job)} disabled={cancel.isPending}>Cancel build</SecondaryButton>
                 )}
               </div>
@@ -268,6 +282,7 @@ function BuildOutputs({ id, result }: { id: string; result: NonNullable<Job["res
 
   return (
     <div className="space-y-2">
+      <p className="text-sm text-muted-foreground">Sign in to the container registry with your workspace’s pull credentials.</p>
       <p className="break-all rounded-ui bg-background p-2 font-mono text-xs">
         docker pull {result.platform && `--platform ${result.platform} `}{result.image}
       </p>

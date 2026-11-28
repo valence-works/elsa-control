@@ -10,6 +10,8 @@ containers with networking disabled.
    registry. Use digest references and build them for the host's architecture.
    Assemble an offline NuGet snapshot with the Essentials lock and shell files,
    the approved catalog, and every dependency needed by the selected packages.
+   The shell file is included in the review and output image. Keep credentials
+   out of both the shell file and the offline NuGet configuration.
 2. Publish the Control API with
    `dotnet publish src/Hosting/ElsaControl.Api -c Release -p:SkipAdminConsoleBuild=true -o "$WORKER_CONTEXT/app"`.
    In the same build context put `snapshot/baseline/packages.lock.json`,
@@ -17,21 +19,28 @@ containers with networking disabled.
    `snapshot/feed` directory. Build `infra/image-build-worker/Dockerfile`
    with digest references for `DOCKER_TOOLS_IMAGE` (Docker CLI and Buildx) and
    `DOTNET_IMAGE` (ASP.NET 10). Push the worker image to the private registry.
-3. Install Docker Engine and Buildx on the VM. Give its system-assigned identity
+3. Install Docker Engine and Buildx on the VM. The bundled Dockerfile frontend
+   must support bind mounts and additional build contexts. Give the VM identity
    registry push access scoped to the pilot registry and read access to the
    worker access key in Key Vault. The key is a 64-character lowercase hex
    string. Give the Control app's Key Vault reference identity access to the same
-   secret. Run `infra/image-build-worker/install-service.sh` on the VM with the
+   secret. Run `sudo bash infra/image-build-worker/install-service.sh` on the VM with the
    digest references and pilot workspace ID. Record the printed TLS fingerprint.
 4. On the Control API configure `ImageBuildPilot__Workspaces__0`,
    `ImageBuildPilot__WorkerUrl`, `ImageBuildPilot__WorkerCertificateSha256`,
    and `ImageBuildPilot__WorkerKey` as a Key Vault reference. Keep workspace IDs
    aligned on both hosts. Build inputs and queue storage live on the worker.
+   Use `ImageBuildPilot__RunLocalWorker=true` for an intentional in-process test.
 5. Sign in to Control as an approved workspace owner, review and build Essentials
    and a custom profile, and pull each returned digest with registry authorization.
    Provision registry access to the workspace's output repository. Keep the
    snapshot and worker artifacts private. Enable the Hub handoff after this check.
+   When Hub transfers a version that is unavailable in the pilot catalog, start
+   with Essentials in Control and select approved packages before reviewing again.
 
 For rollout or rollback, change the pinned worker or public API image through the
 usual release process. Preserve `/var/lib/elsa-image-worker` across worker
 restarts. Disable the Hub entry first if the public endpoint must be withdrawn.
+
+For worker key rotation, restart the worker and refresh the App Service Key Vault
+reference together. Verify an authorized request using the new credential.

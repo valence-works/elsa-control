@@ -16,6 +16,47 @@ namespace ElsaControl.Api.Tests;
 public sealed class ImageBuildPilotTests
 {
     [Fact]
+    public void Review_revision_changes_with_the_offline_package_content()
+    {
+        var directory = Directory.CreateTempSubdirectory("control-image-feed-");
+        try
+        {
+            var options = TestOptions(directory, Guid.NewGuid());
+            var first = new ImageBuildRecipes(Options.Create(options)).Create(new BuildProfile([]));
+            File.AppendAllText(Path.Combine(directory.FullName, "elsa.example.1.0.0.nupkg"), "updated bytes");
+            var second = new ImageBuildRecipes(Options.Create(options)).Create(new BuildProfile([]));
+            Assert.NotEqual(first.Revision, second.Revision);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Restart_does_not_reclaim_a_queued_build_for_a_revoked_workspace()
+    {
+        var directory = Directory.CreateTempSubdirectory("control-image-allowlist-");
+        try
+        {
+            var workspace = Guid.NewGuid();
+            var recipes = new ImageBuildRecipes(Options.Create(TestOptions(directory, workspace)));
+            Guid jobId;
+            using (var queue = new ImageBuildQueue(recipes))
+                jobId = queue.Enqueue(workspace, Guid.NewGuid(), recipes.Create(new BuildProfile([]))).Job!.Id;
+
+            var afterRevocation = new ImageBuildRecipes(Options.Create(TestOptions(directory, Guid.NewGuid())));
+            using var recovered = new ImageBuildQueue(afterRevocation);
+            Assert.Null(recovered.Claim());
+            Assert.Equal(ImageBuildState.Failed, recovered.Get(workspace, jobId)?.State);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Queue_persists_history_rejects_cross_workspace_cancellation_and_recovers_interrupted_builds()
     {
         var directory = Directory.CreateTempSubdirectory("control-image-queue-");
@@ -110,6 +151,17 @@ public sealed class ImageBuildPilotTests
     }
 
     [Fact]
+    public async Task Hosted_api_survives_an_invited_workspace_with_no_worker_configuration()
+    {
+        var workspace = Guid.NewGuid();
+        await using var app = new ControlApiTestApplication(Configuration(new ImageBuildPilotOptions { Workspaces = [workspace] }));
+        await SeedAsync(app, workspace);
+        using var owner = app.CreateControlIdentityClient("image-pilot-owner");
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync("/health")).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await owner.GetAsync($"/api/workspaces/{workspace}/builder/image-builds")).StatusCode);
+    }
+
+    [Fact]
     public async Task Pilot_routes_require_workspace_access_and_a_current_reviewed_recipe()
     {
         var directory = Directory.CreateTempSubdirectory("control-image-api-");
@@ -119,9 +171,10 @@ public sealed class ImageBuildPilotTests
             var options = TestOptions(directory, workspaceId);
             await using var app = new ControlApiTestApplication(Configuration(options), services =>
             {
-                var worker = services.Single(service => service.ServiceType == typeof(IHostedService) &&
+                var worker = services.SingleOrDefault(service => service.ServiceType == typeof(IHostedService) &&
                     service.ImplementationType == typeof(ImageBuildWorker));
-                services.Remove(worker);
+                if (worker is not null)
+                    services.Remove(worker);
             });
             await SeedAsync(app, workspaceId);
 
@@ -188,7 +241,8 @@ public sealed class ImageBuildPilotTests
             FoundationImage = "foundation:pilot",
             BuilderImage = "builder:pilot",
             RegistryPrefix = "127.0.0.1:5000/pilot",
-            AllowLocalBaseImages = true
+            AllowLocalBaseImages = true,
+            RunLocalWorker = true
         };
     }
 
@@ -204,6 +258,7 @@ public sealed class ImageBuildPilotTests
         ["ImageBuildPilot:StudioImage"] = options.StudioImage,
         ["ImageBuildPilot:RegistryPrefix"] = options.RegistryPrefix,
         ["ImageBuildPilot:AllowLocalBaseImages"] = options.AllowLocalBaseImages.ToString(),
+        ["ImageBuildPilot:RunLocalWorker"] = options.RunLocalWorker.ToString(),
         ["ImageBuildPilot:WorkerUrl"] = options.WorkerUrl,
         ["ImageBuildPilot:WorkerCertificateSha256"] = options.WorkerCertificateSha256,
         ["ImageBuildPilot:WorkerKey"] = options.WorkerKey

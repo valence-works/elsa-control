@@ -776,9 +776,13 @@ builder.Services.AddOptions<RuntimeBuilderOptions>()
     .Bind(builder.Configuration.GetSection(RuntimeBuilderOptions.SectionName));
 builder.Services.Configure<ImageBuildPilotOptions>(builder.Configuration.GetSection(ImageBuildPilotOptions.Section));
 builder.Services.AddSingleton<ImageBuildRecipes>();
-builder.Services.AddSingleton<ImageBuildQueue>();
+builder.Services.AddSingleton(services =>
+{
+    var recipes = services.GetRequiredService<ImageBuildRecipes>();
+    return new ImageBuildQueue(recipes, recipes.Settings.RunLocalWorker);
+});
 builder.Services.AddSingleton<ImageBuildWorkerClient>();
-if (string.IsNullOrWhiteSpace(builder.Configuration["ImageBuildPilot:WorkerUrl"]))
+if (builder.Configuration.GetValue<bool>("ImageBuildPilot:RunLocalWorker"))
     builder.Services.AddHostedService<ImageBuildWorker>();
 builder.Services.AddSingleton<RuntimeImageCatalog>();
 builder.Services.AddSingleton<RuntimeImageValidator>();

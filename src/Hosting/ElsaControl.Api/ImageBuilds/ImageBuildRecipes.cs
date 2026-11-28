@@ -15,7 +15,6 @@ internal sealed class ProfileBuildException(string message) : Exception(message)
 internal sealed class ImageBuildRecipes(IOptions<ImageBuildPilotOptions> options)
 {
     private const string Dockerfile = """
-        # syntax=docker/dockerfile:1
         ARG PROFILE_BUILDER_IMAGE
         ARG FOUNDATION_IMAGE
         FROM ${PROFILE_BUILDER_IMAGE} AS builder
@@ -37,6 +36,7 @@ internal sealed class ImageBuildRecipes(IOptions<ImageBuildPilotOptions> options
     private static readonly Regex FeatureId = new(@"\A[A-Za-z0-9_][A-Za-z0-9._-]{0,159}\z");
     private static readonly Regex ImageReference = new(@"\A[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:@sha256:[0-9a-f]{64})?\z");
     private static readonly Regex RegistryPrefix = new(@"\A[a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)+\z");
+    private readonly Lazy<string> _feedFingerprint = new(() => FingerprintFeed(options.Value.PackageFeedDirectory));
 
     public ImageBuildPilotOptions Settings { get; } = options.Value;
     public bool Enabled => Settings.Workspaces.Length > 0;
@@ -131,8 +131,23 @@ internal sealed class ImageBuildRecipes(IOptions<ImageBuildPilotOptions> options
         var pins = string.Join('\n', roots.Select(entry => $"{entry.Key} [{entry.Value}]")) + "\n";
         var shells = shell.ToJsonString(Json) + "\n";
         var profile = new BuildProfile(packages.OrderBy(item => item.Id, StringComparer.Ordinal).ToArray());
-        var review = JsonSerializer.Serialize(new { Dockerfile, pins, shells, profile, Settings.FoundationImage, Settings.BuilderImage, Settings.StudioImage }, Json);
+        var review = JsonSerializer.Serialize(new { Dockerfile, pins, shells, profile, Feed = _feedFingerprint.Value, Settings.FoundationImage, Settings.BuilderImage, Settings.StudioImage }, Json);
         return new ImageBuildRecipe(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(review))), profile, pins, shells);
+    }
+
+    private static string FingerprintFeed(string directory)
+    {
+        using var fingerprint = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var archives = Directory.EnumerateFiles(directory, "*.nupkg", SearchOption.AllDirectories);
+        foreach (var path in archives.Append(Path.Combine(directory, "NuGet.config")).Order(StringComparer.Ordinal))
+        {
+            var relative = Path.GetRelativePath(directory, path).Replace(Path.DirectorySeparatorChar, '/');
+            fingerprint.AppendData(Encoding.UTF8.GetBytes(relative + "\0"));
+            using var stream = File.OpenRead(path);
+            fingerprint.AppendData(SHA256.HashData(stream));
+        }
+
+        return Convert.ToHexStringLower(fingerprint.GetHashAndReset());
     }
 
     public static IReadOnlyDictionary<string, string> Inputs(ImageBuildRecipe recipe) =>
