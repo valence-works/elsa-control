@@ -16,7 +16,7 @@ type Job = {
   revision: string;
   createdAt: string;
   state: BuildState;
-  result?: { image: string; compose: string } | null;
+  result?: { image: string; compose: string; platform?: string | null } | null;
   failure?: string | null;
 };
 type ImageBuilds = { catalog: ProfilePackage[]; jobs: Job[] };
@@ -268,7 +268,9 @@ function BuildOutputs({ id, result }: { id: string; result: NonNullable<Job["res
 
   return (
     <div className="space-y-2">
-      <p className="break-all rounded-ui bg-background p-2 font-mono text-xs">docker pull {result.image}</p>
+      <p className="break-all rounded-ui bg-background p-2 font-mono text-xs">
+        docker pull {result.platform && `--platform ${result.platform} `}{result.image}
+      </p>
       <SecondaryButton type="button" onClick={download}><Download className="h-4 w-4" /> Download Compose file</SecondaryButton>
       <details className="text-sm text-muted-foreground">
         <summary className="cursor-pointer">First-run settings</summary>

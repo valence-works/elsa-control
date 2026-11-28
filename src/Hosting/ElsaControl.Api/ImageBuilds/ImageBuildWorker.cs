@@ -25,14 +25,16 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         [Features + "FoundationIdentityAspNetCoreIdentityEntityFrameworkCore__IsDevelopmentOrDemo"] = "true",
         [Features + "WorkflowsRuntimeApi__WorkflowAlterationPayloadProtectionActiveKeyId"] = "pilot"
     };
-    private static readonly HttpClient Health = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
-    {
-        Timeout = TimeSpan.FromSeconds(2)
-    };
+    private const string ReadinessProbe = """
+        exec 3<>/dev/tcp/127.0.0.1/8080 || exit 1
+        printf 'GET /health/ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' >&3
+        IFS=' ' read -r protocol status reason <&3
+        [[ "$protocol" == HTTP/1.? && "$status" == 2[0-9][0-9] ]]
+        """;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!recipes.Enabled)
+        if (!recipes.Enabled || recipes.Settings.WorkerUrl.Length > 0)
             return;
 
         while (!stoppingToken.IsCancellationRequested)
@@ -89,9 +91,15 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
                 "--build-arg", $"FOUNDATION_IMAGE={options.FoundationImage}",
                 "--build-arg", $"PROFILE_BUILDER_IMAGE={options.BuilderImage}", directory.FullName);
 
+            var platform = (await DockerAsync("Docker could not identify the built image platform.", cancellationToken,
+                "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", tag)).Trim();
+            if (platform is not ("linux/amd64" or "linux/arm64"))
+                throw new ImageBuildException("The built image targets an unsupported platform.");
+
             queue.Advance(job.Id, ImageBuildState.Verifying);
             var startup = SmokeSettings();
-            var args = new List<string> { "run", "--detach", "--rm", "--pull", "never", "--name", container, "--publish", "127.0.0.1::8080" };
+            var args = new List<string> { "run", "--detach", "--rm", "--pull", "never", "--name", container,
+                "--network", "none" };
             foreach (var key in startup.Keys)
             {
                 args.Add("--env");
@@ -99,9 +107,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
             }
             args.Add(tag);
             await DockerAsync("Docker could not start the verification container.", cancellationToken, startup, args);
-            var port = await DockerAsync("Docker did not give the verification container a loopback port.", cancellationToken,
-                "port", container, "8080/tcp");
-            await CheckReadyAsync(port.Trim(), cancellationToken);
+            await CheckReadyAsync(container, cancellationToken);
 
             queue.Advance(job.Id, ImageBuildState.Publishing);
             var output = await DockerAsync("The tested image could not be published to the pilot registry.", cancellationToken, "push", tag);
@@ -110,7 +116,7 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
                 throw new ImageBuildException("The registry did not confirm the image digest.");
 
             var image = $"{repository}@{digest.Groups[1].Value}";
-            return new ImageBuildResult(image, Compose(image, options.StudioImage));
+            return new ImageBuildResult(image, Compose(image, options.StudioImage, platform), platform);
         }
         finally
         {
@@ -132,9 +138,9 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         return environment;
     }
 
-    private static string Compose(string image, string studioImage)
+    private static string Compose(string image, string studioImage, string platform)
     {
-        var yaml = new StringBuilder($"services:\n  elsa:\n    image: {image}\n    environment:\n");
+        var yaml = new StringBuilder($"services:\n  elsa:\n    image: {image}\n    platform: {platform}\n    environment:\n");
         foreach (var (key, value) in RuntimeSettings)
             yaml.AppendLine($"      {key}: '{value}'");
         foreach (var (key, name) in RuntimeSecretNames)
@@ -162,32 +168,27 @@ internal sealed class ImageBuildWorker(ImageBuildRecipes recipes, ImageBuildQueu
         return yaml.ToString();
     }
 
-    private static async Task CheckReadyAsync(string address, CancellationToken cancellationToken)
+    private static async Task CheckReadyAsync(string container, CancellationToken cancellationToken)
     {
-        if (!address.StartsWith("127.0.0.1:", StringComparison.Ordinal)
-            || !int.TryParse(address.AsSpan("127.0.0.1:".Length), out var port) || port is < 1 or > 65535)
-            throw new ImageBuildException("The verification container did not expose a loopback address.");
-
         using var readiness = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         readiness.CancelAfter(TimeSpan.FromSeconds(90));
-        var origin = new Uri($"http://127.0.0.1:{port}");
         try
         {
             while (true)
             {
+                using var probe = CancellationTokenSource.CreateLinkedTokenSource(readiness.Token);
+                probe.CancelAfter(TimeSpan.FromSeconds(2));
                 try
                 {
-                    using var response = await Health.GetAsync(new Uri(origin, "/health/ready"), readiness.Token);
-                    if (response.IsSuccessStatusCode)
-                        break;
+                    await DockerAsync("The verification container is still starting.", probe.Token,
+                        "exec", container, "bash", "-c", ReadinessProbe);
+                    return;
                 }
-                catch (HttpRequestException) { }
-                catch (TaskCanceledException) when (!readiness.IsCancellationRequested) { }
+                catch (ImageBuildException) { }
+                catch (OperationCanceledException) when (!readiness.IsCancellationRequested) { }
 
                 await Task.Delay(TimeSpan.FromSeconds(1), readiness.Token);
             }
-
-
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

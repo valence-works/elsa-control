@@ -1,7 +1,12 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using ElsaControl.Api.ImageBuilds;
 using ElsaControl.PackageCatalog.Core.Accounts;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -52,6 +57,56 @@ public sealed class ImageBuildPilotTests
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task Remote_worker_receives_only_authorized_requests_and_preserves_the_build_receipt()
+    {
+        var workspaceId = Guid.NewGuid();
+        var buildId = Guid.NewGuid();
+        var route = $"/api/workspaces/{workspaceId}/builder/image-builds";
+        var workerKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        using var rsa = RSA.Create(2048);
+        var certificateRequest = new CertificateRequest("CN=127.0.0.1", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(IPAddress.Loopback);
+        certificateRequest.CertificateExtensions.Add(names.Build());
+        using var certificate = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(10));
+        var workerBuilder = WebApplication.CreateBuilder();
+        workerBuilder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
+        await using var worker = workerBuilder.Build();
+        var received = 0;
+        worker.MapPost(route, (HttpContext context, ImageBuildEndpoints.StartImageBuild request) =>
+        {
+            Interlocked.Increment(ref received);
+            Assert.Equal(workerKey, context.Request.Headers[ImageBuildWorkerClient.KeyHeader].ToString());
+            Assert.False(context.Request.Headers.ContainsKey("Authorization"));
+            Assert.Equal("reviewed", request.Revision);
+            return Results.Accepted($"{route}/{buildId}", new { id = buildId });
+        });
+        await worker.StartAsync();
+
+        var configuration = Configuration(new ImageBuildPilotOptions
+        {
+            Workspaces = [workspaceId],
+            WorkerUrl = worker.Urls.Single(),
+            WorkerCertificateSha256 = certificate.GetCertHashString(HashAlgorithmName.SHA256),
+            WorkerKey = workerKey
+        });
+        await using var app = new ControlApiTestApplication(configuration);
+        await SeedAsync(app, workspaceId);
+        using var anonymous = app.CreateClient();
+        using var stranger = app.CreateControlIdentityClient("image-pilot-stranger");
+        using var owner = app.CreateControlIdentityClient("image-pilot-owner");
+        var payload = new ImageBuildEndpoints.StartImageBuild(Guid.NewGuid(), new BuildProfile([]), "reviewed");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostControlJsonAsync(route, payload)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await stranger.PostControlJsonAsync(route, payload)).StatusCode);
+        Assert.Equal(0, Volatile.Read(ref received));
+        var accepted = await owner.PostControlJsonAsync(route, payload);
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        Assert.Equal($"{route}/{buildId}", accepted.Headers.Location?.OriginalString);
+        Assert.Equal(1, Volatile.Read(ref received));
     }
 
     [Fact]
@@ -148,7 +203,10 @@ public sealed class ImageBuildPilotTests
         ["ImageBuildPilot:BuilderImage"] = options.BuilderImage,
         ["ImageBuildPilot:StudioImage"] = options.StudioImage,
         ["ImageBuildPilot:RegistryPrefix"] = options.RegistryPrefix,
-        ["ImageBuildPilot:AllowLocalBaseImages"] = options.AllowLocalBaseImages.ToString()
+        ["ImageBuildPilot:AllowLocalBaseImages"] = options.AllowLocalBaseImages.ToString(),
+        ["ImageBuildPilot:WorkerUrl"] = options.WorkerUrl,
+        ["ImageBuildPilot:WorkerCertificateSha256"] = options.WorkerCertificateSha256,
+        ["ImageBuildPilot:WorkerKey"] = options.WorkerKey
     };
 
     internal static Task SeedAsync(ControlApiTestApplication app, Guid workspaceId) => app.SeedAsync(db =>

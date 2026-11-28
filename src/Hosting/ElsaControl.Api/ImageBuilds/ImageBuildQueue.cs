@@ -6,7 +6,7 @@ namespace ElsaControl.Api.ImageBuilds;
 [JsonConverter(typeof(JsonStringEnumConverter<ImageBuildState>))]
 internal enum ImageBuildState { Queued, Building, Verifying, Cancelling, Publishing, Succeeded, Failed, Cancelled }
 
-internal sealed record ImageBuildResult(string Image, string Compose);
+internal sealed record ImageBuildResult(string Image, string Compose, string? Platform = null);
 
 internal sealed record ImageBuildJob(Guid Id, Guid WorkspaceId, Guid RequestId, string Revision,
     ImageBuildState State, DateTimeOffset CreatedAt, ImageBuildResult? Result = null, string? Failure = null, BuildProfile? Profile = null);
@@ -28,7 +28,7 @@ internal sealed class ImageBuildQueue : IDisposable
     public ImageBuildQueue(ImageBuildRecipes recipes)
     {
         _directory = recipes.Settings.StateDirectory;
-        if (!recipes.Enabled)
+        if (!recipes.Enabled || recipes.Settings.WorkerUrl.Length > 0)
             return;
 
         recipes.Validate();

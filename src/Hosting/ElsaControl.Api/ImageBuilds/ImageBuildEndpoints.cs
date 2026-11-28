@@ -6,30 +6,30 @@ namespace ElsaControl.Api.ImageBuilds;
 
 internal static class ImageBuildEndpoints
 {
-    public static void MapImageBuildEndpoints(this IEndpointRouteBuilder endpoints)
+    public static void MapImageBuildEndpoints(this IEndpointRouteBuilder endpoints, bool privateWorker = false)
     {
         var builds = endpoints.MapGroup("/api/workspaces/{workspaceId:guid}/builder/image-builds")
             .WithTags("Workspace Runtime Builder").PrivateNoStore();
 
-        builds.MapGet("", (Guid workspaceId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
+        Protect(builds.MapGet("", (Guid workspaceId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
             recipes.Allows(workspaceId)
                 ? Results.Ok(new { catalog = recipes.Catalog(), jobs = queue.List(workspaceId) })
-                : Results.NotFound()).RequireWorkspaceAccess();
+                : Results.NotFound()));
 
-        builds.MapGet("/{buildId:guid}", (Guid workspaceId, Guid buildId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
+        Protect(builds.MapGet("/{buildId:guid}", (Guid workspaceId, Guid buildId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
             recipes.Allows(workspaceId) && queue.Get(workspaceId, buildId) is { } job
                 ? Results.Ok(job)
-                : Results.NotFound()).RequireWorkspaceAccess();
+                : Results.NotFound()));
 
-        builds.MapPost("/preview", (Guid workspaceId, BuildProfile request, ImageBuildRecipes recipes) =>
+        Protect(builds.MapPost("/preview", (Guid workspaceId, BuildProfile request, ImageBuildRecipes recipes) =>
         {
             if (!recipes.Allows(workspaceId))
                 return Results.NotFound();
             try { return Results.Ok(recipes.Create(request)); }
             catch (ProfileBuildException error) { return Results.Problem(error.Message, statusCode: StatusCodes.Status400BadRequest); }
-        }).RequireWorkspaceAccess();
+        }));
 
-        builds.MapPost("", (Guid workspaceId, StartImageBuild request, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
+        Protect(builds.MapPost("", (Guid workspaceId, StartImageBuild request, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
         {
             if (!recipes.Allows(workspaceId))
                 return Results.NotFound();
@@ -51,9 +51,9 @@ internal static class ImageBuildEndpoints
             {
                 return Results.Problem(error.Message, statusCode: StatusCodes.Status400BadRequest);
             }
-        }).RequireWorkspaceAccess(WorkspaceOperation.MutateWorkspaceResource);
+        }), mutate: true);
 
-        builds.MapPost("/{buildId:guid}/cancel", (Guid workspaceId, Guid buildId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
+        Protect(builds.MapPost("/{buildId:guid}/cancel", (Guid workspaceId, Guid buildId, ImageBuildRecipes recipes, ImageBuildQueue queue) =>
         {
             if (!recipes.Allows(workspaceId) || queue.Cancel(workspaceId, buildId) is not { } job)
                 return Results.NotFound();
@@ -61,7 +61,18 @@ internal static class ImageBuildEndpoints
             return job.State == ImageBuildState.Publishing
                 ? Results.Problem("The image is already being published.", statusCode: StatusCodes.Status409Conflict)
                 : Results.Ok(job);
-        }).RequireWorkspaceAccess(WorkspaceOperation.MutateWorkspaceResource);
+        }), mutate: true);
+
+        void Protect(RouteHandlerBuilder route, bool mutate = false)
+        {
+            if (privateWorker)
+                return;
+            if (mutate)
+                route.RequireWorkspaceAccess(WorkspaceOperation.MutateWorkspaceResource);
+            else
+                route.RequireWorkspaceAccess();
+            route.AddEndpointFilter<ImageBuildProxy>();
+        }
     }
 
     internal sealed record StartImageBuild(Guid RequestId, BuildProfile Profile, string Revision);

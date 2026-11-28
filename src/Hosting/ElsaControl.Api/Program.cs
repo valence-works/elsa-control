@@ -86,6 +86,12 @@ using ElsaControl.Api;
 using ElsaControl.Api.Hosting;
 using StripeClient = Stripe.StripeClient;
 
+if (args is ["--image-build-worker"])
+{
+    await ImageBuildHost.RunAsync();
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 UnresolvedKeyVaultReferenceGuard.ThrowIfUnresolved(builder.Configuration);
 
@@ -771,7 +777,9 @@ builder.Services.AddOptions<RuntimeBuilderOptions>()
 builder.Services.Configure<ImageBuildPilotOptions>(builder.Configuration.GetSection(ImageBuildPilotOptions.Section));
 builder.Services.AddSingleton<ImageBuildRecipes>();
 builder.Services.AddSingleton<ImageBuildQueue>();
-builder.Services.AddHostedService<ImageBuildWorker>();
+builder.Services.AddSingleton<ImageBuildWorkerClient>();
+if (string.IsNullOrWhiteSpace(builder.Configuration["ImageBuildPilot:WorkerUrl"]))
+    builder.Services.AddHostedService<ImageBuildWorker>();
 builder.Services.AddSingleton<RuntimeImageCatalog>();
 builder.Services.AddSingleton<RuntimeImageValidator>();
 builder.Services.AddSingleton<BundleFindingPolicy>();

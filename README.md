@@ -136,9 +136,10 @@ TOKEN="$(scripts/create-local-elsa-control-jwt.sh user-456 'Grace Hopper' grace@
 The Runtime Builder review builds a Foundation server image with the selected approved packages and
 features layered onto the Essentials baseline. Review the generated `packages.txt` and `shells.json`
 before starting the build. Runtime settings such as connection strings are supplied at container startup.
-The hosted pilot is enabled by listing workspace IDs in `ImageBuildPilot:Workspaces`. Run it on a
-single dedicated Control host with a local Docker builder, registry push authorization and a persistent
-`StateDirectory`. The worker serializes builds, preserves queued jobs across restarts and reports
+The hosted pilot is enabled by listing workspace IDs in `ImageBuildPilot:Workspaces`.
+In production, the authenticated Control API forwards only authorized workspace build requests
+to a dedicated private Docker worker. Follow the [image worker deployment guide](docs/deployment/image-build-worker.md).
+The worker serializes builds, preserves queued jobs across restarts and reports
 interrupted builds as failed. Workspace members can see status. Users with workspace mutation
 permission can start or cancel a build.
 
