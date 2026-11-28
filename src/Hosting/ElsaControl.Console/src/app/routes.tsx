@@ -1,4 +1,4 @@
-import { RuntimeImageBuildsPage } from "@/features/runtime-builder/RuntimeImageBuilds";
+import { RuntimeImageBuildEntry, RuntimeImageBuildsPage } from "@/features/runtime-builder/RuntimeImageBuilds";
 import { createBrowserRouter, Link, Navigate, Outlet, useParams, useSearchParams } from "react-router-dom";
 import { AppShell } from "@/app/AppShell";
 import { OverviewPage } from "@/app/OverviewPage";
@@ -127,6 +127,7 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <Navigate to="/admin/overview" replace /> },
       { path: "login", element: <AdminLoginPage /> },
+      { path: "runtime-builder/image-builds/open", element: <RuntimeImageBuildEntry /> },
       {
         // Every console route below this layout requires a signed-in customer session. The guard
         // lives here, once, so no page has to decide for itself what an unauthenticated visitor sees.

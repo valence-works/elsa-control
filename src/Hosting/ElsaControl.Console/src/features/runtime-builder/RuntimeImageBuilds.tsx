@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Container, Download } from "lucide-react";
-import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useWorkspaceContext } from "@/app/WorkspaceContextProvider";
 import { Button, SecondaryButton, Select } from "@/components/ui";
 import { ApiError, apiRequest } from "@/lib/api/httpClient";
@@ -23,6 +23,8 @@ type ImageBuilds = { catalog: ProfilePackage[]; jobs: Job[] };
 type BuildRequest = { profile: Profile; revision: string; requestId: string };
 
 const terminalStates = new Set<BuildState>(["Succeeded", "Cancelled", "Failed"]);
+const imageBuildPath = "/admin/runtime-builder/image-builds";
+const handoffStorageKey = "elsa-control:image-build-handoff";
 const stateLabels: Record<BuildState, string> = {
   Queued: "Queued",
   Building: "Building image",
@@ -34,11 +36,33 @@ const stateLabels: Record<BuildState, string> = {
   Cancelled: "Cancelled",
 };
 
+export function RuntimeImageBuildEntry() {
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const value = new URLSearchParams(hash.slice(1)).get("profile");
+    let handoff = "unavailable";
+    if (value !== null && readProfile(value) !== null) {
+      try {
+        const id = crypto.randomUUID();
+        sessionStorage.setItem(handoffStorageKey, JSON.stringify({ id, value }));
+        handoff = id;
+      } catch {
+        // The review page can explain the missing selection if storage is unavailable.
+      }
+    }
+    void navigate(`${imageBuildPath}?handoff=${handoff}`, { replace: true });
+  }, [hash, navigate]);
+
+  return <p role="status">Opening your image profile…</p>;
+}
+
 export function RuntimeImageBuildsPage() {
   const workspace = useWorkspaceContext();
   const [parameters] = useSearchParams();
-  const selection = parameters.get("profile");
-  const initial = readProfile(selection);
+  const handoff = parameters.get("handoff");
+  const initial = loadHandoff(handoff);
   return (
     <main className="space-y-4">
       <Link className="text-sm text-muted-foreground hover:text-foreground" to="/admin/runtime-builder">Build configurations</Link>
@@ -46,13 +70,22 @@ export function RuntimeImageBuildsPage() {
       {workspace.isLoading ? <p role="status">Loading workspace…</p>
         : workspace.isError ? <p role="alert">Workspace access could not load.</p>
         : !workspace.selectedWorkspaceId ? <p>Select a workspace to build an image.</p>
-        : <RuntimeImageBuilds key={workspace.selectedWorkspaceId + (selection ?? "")} workspaceId={workspace.selectedWorkspaceId} initial={initial ?? []} standalone />}
+        : <RuntimeImageBuilds key={workspace.selectedWorkspaceId + (handoff ?? "")} workspaceId={workspace.selectedWorkspaceId} initial={initial ?? []} standalone />}
     </main>
   );
 }
 
-function readProfile(value: string | null): ProfilePackage[] | null {
-  if (value === null) return [];
+function loadHandoff(id: string | null): ProfilePackage[] | null {
+  if (id === null) return [];
+  try {
+    const entry = JSON.parse(sessionStorage.getItem(handoffStorageKey) ?? "null");
+    return entry?.id === id && typeof entry.value === "string" ? readProfile(entry.value) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readProfile(value: string): ProfilePackage[] | null {
   if (value.length > 8000) return null;
   try {
     const parsed: unknown = JSON.parse(value);
